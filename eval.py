@@ -7,19 +7,19 @@ import torch.nn.functional as F
 
 import common
 from models import load_model
-from common import N_CARDS
 
 
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--model", default="tf_good.pt")
     ap.add_argument("--arch", default="cross", choices=["cross", "full", "mlp"])
+    ap.add_argument("--set", default=None, help="set code, defaults to MTG_SET")
     a = ap.parse_args()
 
-    d = common.load()
+    d = common.load(a.set)
     tr, va, te = common.splits(d)
     i_te = common.step_index(d, te, good_only=True)
-    model = load_model(a.model, a.arch)
+    model = load_model(a.model, a.arch, common.meta(d))
     names = d["names"]
 
     top1 = torch.zeros(len(i_te), dtype=torch.bool)
@@ -43,13 +43,14 @@ def main():
             choice[i:i + bs] = b["pack_ids"].gather(1, tk[:, :1]).squeeze(1)
             truth[i:i + bs] = b["pack_ids"].gather(1, lab[:, None]).squeeze(1)
 
-    print(f"model {a.model} ({a.arch})   n = {len(i_te):,} high-skill picks, last 5 days")
+    print(f"model {a.model} ({a.arch}) on {d['set']}   n = {len(i_te):,} high-skill picks, last 5 days")
     print(f"  top-1 {top1.float().mean():.4f}    top-3 {top3.float().mean():.4f}")
 
     pn = i_te[:, 1] % 14
-    print("  by pick: " + " ".join(f"p{k}:{top1[pn==k].float().mean():.2f}" for k in range(13)))
+    print("  by pick: " + " ".join(f"p{k}:{top1[pn==k].float().mean():.2f}"
+                                  for k in range(d["picks_per_pack"] - 1)))
     print("  by pack: " + " ".join(f"pack{k+1}:{top1[(i_te[:,1]//14)==k].float().mean():.3f}"
-                                   for k in range(3)))
+                                   for k in range(d["n_packs"])))
 
     print("\ncalibration (does confidence mean anything?)")
     edges = [0, .3, .5, .7, .85, .95, 1.01]

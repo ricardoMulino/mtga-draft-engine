@@ -4,8 +4,10 @@ I play a lot of Arena limited and I'm bad at reading what's open mid-draft, so I
 trained a model to help. You paste in the pack you're looking at and it ranks the
 cards against what you've already picked.
 
-It's trained on the public 17lands data for Marvel's Spider-Man (MSH) Premier
-Draft: 68,633 drafts, 2.88M individual picks, the first month of the format.
+I trained it on the public 17lands data for Marvel Super Heroes (MSH) Premier
+Draft: 68,633 drafts, 2.88M individual picks, the first month of the format. Every
+number below is from that set, but none of the code is tied to it, so you can
+point it at any 17lands draft export and retrain.
 
 The full write-up with charts is in [exploration.ipynb](exploration.ipynb).
 
@@ -88,22 +90,46 @@ that against the dataset's own `pool_*` columns before relying on it. It turns
 
 ```
 pip install -r requirements.txt
+
+set MTG_DRAFT_CSV=C:/path/to/draft_data_public.MSH.PremierDraft.csv.gz
 python prep_data.py                                                              # ~4 min, one time
+
 python train.py --arch mlp --epochs 8 --out mlp_all.pt
 python train.py --arch mlp --good --init mlp_all.pt --epochs 2 --lr 4e-4 --out mlp_good.pt
 python train.py --arch cross --epochs 2 --bs 2048 --limit 1200000 --out tf_all.pt
 python train.py --arch cross --good --init tf_all.pt --epochs 2 --bs 2048 --lr 3e-4 --out tf_good2.pt
+
 python assist.py
 ```
 
 Training is pretrain on everyone, then fine-tune on the good-drafter cohort. The
 bulk data teaches it the cards, the fine-tune teaches it whose judgement to copy.
 
-`prep_data.py` expects the 17lands export at the path set at the top of the file,
-from 17lands.com/public_datasets.
-
 In `assist.py`, paste the pack one card per line or `;`-separated, then a blank
 line. Names are fuzzy-matched and the pool updates as you pick.
+
+## Using a different set
+
+Download any draft export from [17lands.com/public_datasets](https://www.17lands.com/public_datasets)
+and run the same commands. The set code comes from the filename, and the card
+list, number of packs, picks per pack and pack size are all read off the file, so
+nothing needs editing:
+
+```
+set MTG_DRAFT_CSV=C:/path/to/draft_data_public.FIN.PremierDraft.csv.gz
+python prep_data.py                     # writes data/FIN/
+python train.py --set FIN --arch mlp --epochs 8 --out fin_all.pt
+python assist.py --set FIN --model fin_all.pt --arch mlp
+```
+
+Prepared sets live in `data/<SET>/`, and if you have more than one you pass
+`--set` or set `MTG_SET`. Checkpoints are tied to the set they were trained on;
+loading one against the wrong set fails with a message rather than silently
+producing nonsense.
+
+Other environment variables, all optional: `MTG_SET`, `MTG_DATA_DIR`,
+`MTG_GOOD_WR` and `MTG_GOOD_GAMES` (what counts as a good drafter, default 0.60
+over 100+ games), `MTG_TEST_DAYS` (default 5).
 
 ## Files
 

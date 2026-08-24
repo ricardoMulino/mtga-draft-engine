@@ -22,6 +22,7 @@ torch.set_num_threads(16)
 def parse_args():
     p = argparse.ArgumentParser()
     p.add_argument("--arch", default="mlp", choices=list(ARCH))
+    p.add_argument("--set", default=None, help="set code, defaults to MTG_SET")
     p.add_argument("--epochs", type=int, default=8)
     p.add_argument("--bs", type=int, default=4096)
     p.add_argument("--lr", type=float, default=2e-3)
@@ -37,7 +38,7 @@ def parse_args():
 
 def main():
     a = parse_args()
-    d = common.load()
+    d = common.load(a.set)
     tr, va, te = common.splits(d)
 
     i_tr = common.step_index(d, tr, good_only=a.good)
@@ -45,10 +46,10 @@ def main():
         i_tr = i_tr[torch.randperm(len(i_tr))[:a.limit]]
     i_va = common.step_index(d, va, good_only=True)
     i_te = common.step_index(d, te, good_only=True)
-    print(f"train {len(i_tr):,}  val {len(i_va):,}  test {len(i_te):,}")
+    print(f"[{d['set']}] train {len(i_tr):,}  val {len(i_va):,}  test {len(i_te):,}")
 
     kw = {"hidden": a.hidden} if a.arch == "mlp" else {"d": a.d, "layers": a.layers}
-    model = ARCH[a.arch](**kw)
+    model = ARCH[a.arch](common.meta(d), **kw)
     if a.init:
         model.load_state_dict(torch.load(a.init))
         print(f"init from {a.init}")
@@ -79,7 +80,9 @@ def main():
 
     hit = common.evaluate(model, d, i_te)
     pn = i_te[:, 1] % 14
-    print("accuracy by pick: " + " ".join(f"p{k}:{hit[pn==k].float().mean():.2f}" for k in range(13)))
+    last = d["picks_per_pack"] - 1        # the forced pick is not in the index
+    print("accuracy by pick: " + " ".join(f"p{k}:{hit[pn==k].float().mean():.2f}"
+                                          for k in range(last)))
     print(f"saved {a.out}")
 
 
