@@ -1,50 +1,88 @@
 # MTG Arena draft assistant
 
-A pick recommender for Magic: The Gathering Arena limited, trained on public
-17lands draft logs for Marvel's Spider-Man (MSH) Premier Draft. Paste the pack
-you are looking at and it ranks the cards against what you have already drafted.
+I play a lot of Arena limited and I'm bad at reading what's open mid-draft, so I
+trained a model to help. You paste in the pack you're looking at and it ranks the
+cards against what you've already picked.
 
-Trained on 68,633 drafts, 2.88M individual picks, over the first month of the
-format.
+It's trained on the public 17lands data for Marvel's Spider-Man (MSH) Premier
+Draft: 68,633 drafts, 2.88M individual picks, the first month of the format.
 
-**[exploration.ipynb](exploration.ipynb)** is the place to start. It covers what
-the data contains, how a pick ended up being represented, which players the model
-imitates and why, and how well the whole thing works.
+The full write-up with charts is in [exploration.ipynb](exploration.ipynb).
 
-## How it's framed
+## Results
+
+Accuracy here means "did the model take the same card the human took". The test
+set is the last 5 days of the format, and only picks from drafters with a 60%+
+lifetime win rate, so it's being graded on whether it agrees with good players on
+a metagame it never trained on.
+
+| model | top-1 |
+|---|---|
+| card ratings only, ignores your pool | 50.0% |
+| transformer (cross-attention) | 67.2% |
+| MLP | 67.6% |
+| both averaged | 68.2% |
+
+Top-3 is 94.9%. `assist.py` uses the average of the two.
+
+The transformer being *worse* than the MLP surprised me. It was still improving
+when I ran out of patience, so it probably wins on a GPU, but it cost about ten
+times as much to train and never caught up. I kept it because the two models get
+different picks wrong, so averaging them beats either one.
+
+## Things I found along the way
+
+**Rank isn't skill.** My first plan was to train on diamond and mythic drafters.
+Then I actually checked, and median lifetime win rate is 0.58 for bronze against
+0.54 for mythic. Rank measures how much you play, not how well, and season resets
+drop good players back down to bronze. I ended up selecting on
+`user_game_win_rate_bucket >= 0.60` with at least 100 games behind it.
+
+**Knowing your pool is worth 18 points.** A card rating list that ignores what
+you've drafted gets 50% on the same test set. So roughly half of drafting is
+knowing which cards are good, and the other half is knowing what your deck needs.
+The second half is the part a static tier list can't do.
+
+**68% is closer to the ceiling than it sounds.** I assumed that number was bad
+until I measured how often two good drafters facing the same pack take the same
+card. On packs down to 2 cards they only agree 84% of the time, and nothing that
+looks at just the pack can beat 88%. At 3 cards the cap is already 70%. Most picks
+don't have one correct answer. The model gets 90% on those same small packs, which
+is above the pack-only cap, because it can see the pool and a card rating can't.
+
+**It knows when it's guessing.** When it reports 95%+ confidence it's right 98% of
+the time, and when it reports 40% it's right 43%. So a low number isn't the model
+failing, it's telling me the pick is genuinely close and I should think about it.
+
+## How it works
 
 Every pick is a ranking problem over the 14 or fewer cards actually in front of
-you. The model scores each card in the pack and softmaxes over that pack only,
-with cross-entropy against the card the human took:
+you. The model scores each card in the pack, softmaxes over that pack only, and
+trains with cross-entropy against the card the human took:
 
 ```python
 scores = model(pool, pack, pack_no, pick_no)   # one score per card in the pack
 loss   = F.cross_entropy(scores, chosen_index)
 ```
 
-Restricting the softmax to the legal action set is the design decision everything
-else rests on. Treating it as 339-way classification over the whole set and
-masking afterwards makes the model spend capacity learning which cards were not
-available, which is not something you ever need to know at inference time.
+Keeping the softmax on the pack is the part everything else depends on. If you
+score all 339 cards and mask afterwards, the model burns capacity learning which
+cards weren't in the pack, which is not something it ever needs to know.
 
-Two models train against that loss. `PickMLP` takes the pool as a bag of counts.
-`PickCross` lets pack cards self-attend and then cross-attend to the pool, so a
-card can be scored against the specific cards you already own. `assist.py`
-averages them in log space.
+`PickMLP` treats the pool as a bag of counts. `PickCross` lets the pack cards
+attend to each other and then to the pool, so a card gets scored against the
+specific cards you already own.
 
-## Data layout
-
-Drafts are stored as sequences rather than pools:
+Drafts are stored as sequences instead of pools:
 
 ```
 picks[D, 42]        the card taken at each step
 packs[D, 42, 14]    the cards offered at each step, -1 padded
 ```
 
-so the pool at step `t` is `picks[d, :t]`, a slice built at batch time. That is
-checked against the dataset's own `pool_*` columns in the notebook, and it turns
-4.3 GB of CSV into 34 MB. The MLP bincounts that slice, the transformer pads it
-into tokens, and nothing else differs between them.
+so the pool at step `t` is just `picks[d, :t]`, built at batch time. I checked
+that against the dataset's own `pool_*` columns before relying on it. It turns
+4.3 GB of CSV into 34 MB.
 
 ## Running it
 
@@ -58,14 +96,14 @@ python train.py --arch cross --good --init tf_all.pt --epochs 2 --bs 2048 --lr 3
 python assist.py
 ```
 
-`prep_data.py` expects the 17lands export at the path set at the top of the file
-(`draft_data_public.MSH.PremierDraft.csv.gz`, from 17lands.com/public_datasets).
+Training is pretrain on everyone, then fine-tune on the good-drafter cohort. The
+bulk data teaches it the cards, the fine-tune teaches it whose judgement to copy.
 
-In `assist.py`, paste the pack one card per line or `;`-separated, blank line to
-submit. Names are fuzzy-matched and the pool updates as you pick.
+`prep_data.py` expects the 17lands export at the path set at the top of the file,
+from 17lands.com/public_datasets.
 
-`python eval.py --model mlp_good.pt --arch mlp` scores any checkpoint from the
-command line.
+In `assist.py`, paste the pack one card per line or `;`-separated, then a blank
+line. Names are fuzzy-matched and the pool updates as you pick.
 
 ## Files
 
@@ -74,23 +112,15 @@ command line.
 | `prep_data.py` | 17lands CSV to packed arrays |
 | `common.py` | loading, splits, batch construction |
 | `models.py` | the models |
-| `train.py` | training, pretrain and fine-tune |
+| `train.py` | training |
 | `eval.py` | score a checkpoint |
 | `assist.py` | the draft-time tool |
-| `exploration.ipynb` | data, design decisions, results |
+| `exploration.ipynb` | data, findings, results |
 
-## Limits
+## What's next
 
-This is an imitation model. It answers "what would a good drafter take here", not
-"what maximises your win probability", and it never sees a game outcome during
-training. If strong players systematically misvalue a card, this reproduces the
-mistake.
-
-`game_data_public.MSH.*` from 17lands would fix that. Per-game results give
-per-card win rates and support a deck-strength model, which turns the objective
-from imitation into something closer to value estimation. That is the next thing
-to build.
-
-Also not done: self-play evaluation with a full pod of bots, Scryfall card
-features for the rare cards the model barely sees, and parsing `Player.log` so the
-pack is read automatically instead of typed.
+The model copies good drafters, it doesn't optimise for winning, because it never
+sees a game result during training. The 17lands game data file has per-game
+outcomes and would let me train against win rate directly, which is the next thing
+I want to do. After that, reading `Player.log` so I don't have to type the pack in
+every pick.
